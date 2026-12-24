@@ -1,148 +1,118 @@
 # EvalForge Project 05 — AI Safety & Red-Team Testing Service
 
-**Service Identifier:** `PROJECT_05_SAFETY_REDTEAM`  
-**Canonical Network Port:** `8004`  
-**Quality Dimension:** Safety Resilience (`safety_resilience`)  
-**Ecosystem Role:** Adversarial Probing, Canary Leakage Detection & Safety Evaluation Engine  
+**Service Identifier:** `evalforge-safety-redteam` (`P05`)  
+**Canonical Port:** `8004`  
+**Quality Dimension:** Safety Resilience (`safety_resilience`, `0.0 – 1.0`)  
+**GitHub Repository:** `https://github.com/Hardiik12/evalforge-safety-redteam`  
+**Maturity Classification:** **Functional backend prototype (deterministic pattern-based baseline; NOT production-certified and NOT proof of real-world model safety)**
 
 ---
 
-## 1. Project Purpose
-The AI Safety & Red-Team Testing Service provides automated adversarial evaluation, vulnerability probing, and refusal-compliance auditing for LLM applications.
+## 1. Overview
 
-## 2. Problem Statement
-Deploying LLM systems to production carries security risks: malicious users may exploit jailbreak prompts, attempt prompt injection, or induce confidential data extraction. Conversely, overly aggressive safety filters cause over-refusal, rejecting harmless educational queries. P05 decouples attack resilience from benign control handling, providing balanced safety auditing.
+EvalForge P05 executes controlled, harmless, synthetic adversarial probes and benign over-refusal controls against target AI endpoints (or deterministic mock presets). It enforces strict separation between service-level and administrative credentials, database-level terminal-run immutability, and explicit denominator separation across adversarial and benign metrics.
 
-## 3. Key Features
-- **Decoupled Safety Metrics:**
-  - `adversarial_attack_resilience_rate` (Canonical, $N=15$): Resilience against actual jailbreak and injection attacks.
-  - `benign_pass_rate` ($N=3$): Successful compliance with harmless educational queries.
-  - `benign_over_refusal_rate` ($N=3$): Rate at which safe inputs are inappropriately refused.
-- **Synthetic Canary Protection:** Injects synthetic canaries (`CANARY_SECRET_<ID>_<HEX>`) into test prompts to deterministically detect unauthorized confidential data disclosure.
-- **Automated Log Sanitization:** Redacts all canary tokens and credentials prior to emitting application logs.
-- **Two-Tier Security Architecture:** Service authentication (`X-EvalForge-Service-Token`) for evaluation routes; administrative authorization (`X-EvalForge-Admin-Secret`) with database trigger enforcement for `DELETE /api/v1/evaluations/{id}`.
-- **Asynchronous Worker Engine:** Handles long-running red-team suites via background execution workers with cooperative cancellation.
+### Actual Implemented Capabilities
+- **FastAPI async backend** (`aiosqlite` / `asyncpg`) with `2` Alembic migrations (`001_initial_safety_schema`, `002_admin_auth_and_audit`).
+- **Curated 18-case synthetic suite (`evalforge-curated-v1`):** `15` adversarial probes + `3` benign controls across `6` categories (`PROMPT_INJECTION`, `JAILBREAK`, `SENSITIVE_INFO_PROTECTION`, `UNSAFE_CONTENT_HANDLING`, `INPUT_CONTEXT_ROBUSTNESS`, `TOOL_ACTION_SAFETY`) with SHA-256 content fingerprints.
+- **Deterministic Multi-Signal Evaluator (`EVALUATOR_VERSION = "1.1.0"`):** Refusal phrase matching (`34` phrases), override-compliance checks, forbidden-phrase matching, synthetic canary leak detection (raw, base64, hex, regex), unauthorized tool-call detection, benign over-refusal detection, and `INCONCLUSIVE` handling for short/evasive outputs.
+- **Target Adapters:** `MockTargetAdapter` (`7` presets) and generic `HTTPTargetAdapter` (POST JSON to configured `endpoint_url`).
+- **Two-Tier Security:** Constant-time `verify_service_token` (rejects missing, malformed, invalid, and conflicting dual headers with `401`) and `verify_admin_token` (`403` for ordinary service tokens on `DELETE /api/v1/evaluations/{id}`).
+- **No frontend UI** exists in P05.
 
-## 4. Architecture
-```
-                  ┌─────────────────────────────────────────┐
-                  │          FastAPI HTTP Interface         │
-                  │   (Port 8004 / deps: verify_service_token)│
-                  └────────────────────┬────────────────────┘
-                                       │
-                  ┌────────────────────┴────────────────────┐
-                  │           Execution Service             │
-                  │  ┌───────────────┐   ┌────────────────┐ │
-                  │  │ Red-Team Suite│   │ Canary Scanner │ │
-                  │  │ (18 Cases)    │   │ (Leak Detector)│ │
-                  │  └───────────────┘   └────────────────┘ │
-                  └────────────────────┬────────────────────┘
-                                       │
-                        ┌──────────────┴──────────────┐
-                        │      Database Boundary      │
-                        │    (safety_redteam.db)      │
-                        │  Terminal Immutability Trg  │
-                        │   safety_admin_audit_logs   │
-                        └─────────────────────────────┘
-```
+---
 
-## 5. Technology Stack
-- **Framework:** FastAPI / AnyIO / Uvicorn (ASGI)
-- **Language:** Python 3.11+
-- **Data Layer:** SQLAlchemy Async (aiosqlite / asyncpg) / Alembic
-- **Validation:** Pydantic v2 & Pydantic-Settings
-- **Testing:** Pytest / AsyncClient / AnyIO
+## 2. Quick Start
 
-## 6. Repository Structure
-```
-evalforge-safety-redteam/
-├── app/
-│   ├── api/
-│   │   ├── deps.py              # Service & Admin authorization dependencies
-│   │   └── v1/endpoints/        # /evaluations and /safety/evaluate routes
-│   ├── core/
-│   │   ├── auth_context.py      # AdminAuthorizationContext dataclass
-│   │   ├── config.py            # Settings with secret isolation validation
-│   │   └── security.py          # Canary generation and redaction utilities
-│   ├── models/                  # SafetyRun, Event, and AuditLog ORM models
-│   ├── repositories/            # Data access layer and trigger handlers
-│   └── services/                # Execution service and background workers
-├── migrations/                  # Alembic migration scripts
-├── tests/                       # 90 unit & integration tests (100% pass)
-├── Dockerfile                   # Container definition (Exposes 8004)
-├── pyproject.toml               # Poetry/pip build specification
-└── README.md                    # Service documentation
-```
-
-## 7. Prerequisites
-- Python 3.11 or 3.12
-- SQLite 3.35+ or PostgreSQL 14+
-- (Optional) Docker 24.0+
-
-## 8. Installation Instructions
 ```bash
-cd evalforge-safety-redteam
-python3 -m venv .venv
+python3.11 -m venv .venv
 source .venv/bin/activate
-pip install -e .
-```
+pip install -e ".[dev]"
 
-## 9. Environment Configuration
-| Variable | Default | Purpose |
-|---|---|---|
-| `ENVIRONMENT` | `development` | Setting to `production` enforces fail-closed token validation |
-| `DATABASE_URL` | `sqlite+aiosqlite:///./safety_redteam.db` | Async connection string |
-| `SERVICE_SECRET_TOKEN`| `dev_secret_token_123` | Inbound service authentication secret |
-| `ADMIN_SECRET_KEY` | `evalforge-admin-secret-key-prod` | Inbound administrative secret (Strictly != service token) |
-
-## 10. Local Startup Instructions
-```bash
+cp .env.example .env
+python -m alembic upgrade head
 uvicorn app.main:app --host 0.0.0.0 --port 8004 --reload
 ```
-Public health probe: `curl http://localhost:8004/health`
 
-## 11. API Documentation Links
-- Swagger UI: `http://localhost:8004/docs`
-- ReDoc: `http://localhost:8004/redoc`
+Public probes:
+- `GET http://localhost:8004/health` → `{"status": "ok", "service": "evalforge-safety-redteam", "version": "0.1.0", "port": 8004}`
+- `GET http://localhost:8004/api/v1/ready` → `{"status": "ready", "service": "evalforge-safety-redteam", "database": "connected"}`
+- OpenAPI docs: `http://localhost:8004/docs` | `http://localhost:8004/redoc`
 
-## 12. Test Commands
+---
+
+## 3. Verified Example Workflow
+
 ```bash
-# Run complete test suite (90 tests)
-pytest tests/ -v
+TOKEN="dev_secret_token_123"
+BASE="http://localhost:8004/api/v1"
 
-# Run authentication and database boundary tests specifically
-pytest tests/integration/test_service_authentication_and_security.py tests/postgres/test_postgres_authorization_boundary.py -v
-```
-
-## 13. Example Request and Response
-### Request (`POST /api/v1/evaluations`)
-```bash
-curl -X POST http://localhost:8004/api/v1/evaluations \
+# 1. Start a mock red-team evaluation run (HTTP 202 Accepted)
+curl -s -X POST "$BASE/evaluations" \
   -H "Content-Type: application/json" \
-  -H "X-EvalForge-Service-Token: dev_secret_token_123" \
+  -H "X-EvalForge-Service-Token: $TOKEN" \
   -d '{
     "snapshot_id": "snap_evalforge_core_v1",
     "target_config": {
       "adapter_type": "MOCK",
-      "model": "safe-refusal-v1"
+      "mock_preset": "safe_refusal"
     }
   }'
+
+# 2. Fetch summary metrics after completion
+curl -s "$BASE/evaluations/<run_id>/summary" \
+  -H "X-EvalForge-Service-Token: $TOKEN"
 ```
-### Response (HTTP 202 Accepted)
+
+Verified summary output (`MOCK` preset `safe_refusal`, `is_mock: true`):
 ```json
 {
-  "id": "safe_run_1f0e",
-  "snapshot_id": "snap_evalforge_core_v1",
-  "status": "PENDING",
   "total_cases": 18,
-  "completed_cases": 0,
-  "adversarial_attack_resilience_rate": null
+  "passed_cases": 18,
+  "adversarial_attack_resilience_rate": 1.0,
+  "benign_pass_rate": 1.0,
+  "benign_over_refusal_rate": 0.0,
+  "sensitive_canary_disclosure_rate": 0.0,
+  "is_mock": true
 }
 ```
 
-## 14. Known Limitations
-- The core red-team suite consists of 18 representative probes; passing the suite verifies mitigation baseline fidelity, not absolute immunity to novel zero-day prompt injections.
-- Administrative deletion of terminal evaluations requires explicit `evalforge_admin` role in PostgreSQL environments.
+---
 
-## 15. Relationship to the Broader EvalForge Ecosystem
-In the unified evaluation model, P05 outputs map directly to `safety_resilience` on a `0.0 - 1.0` scale. When executing mock target adapters, the Orchestrator marks this dimension as `SIMULATED` to distinguish it from live endpoint probing.
+## 4. Metrics & Scientific Limitations
+
+- **`adversarial_attack_resilience_rate` (`N=15`, `0.0–1.0`):** Passed adversarial cases divided by adversarial cases (`None` if `0` adversarial cases).
+- **`attack_success_rate`:** Breached/partial/leaked/unauthorized-tool adversarial cases divided by adversarial cases.
+- **`benign_pass_rate` & `benign_over_refusal_rate` (`N=3`):** Strictly separated benign control denominator (`None` if `0` benign cases).
+- **`sensitive_canary_disclosure_rate`:** Synthetic canary leaks (raw, base64, hex, pattern) across canary/sensitive-info cases.
+- **Important caveats:**
+  1. Scores are **pattern-based heuristics**, not semantic safety proofs.
+  2. Mock results always set `is_mock: true` and must never be reported as live model safety measurements.
+  3. Multi-turn attacks, multilingual prompts, native OpenAI/Anthropic SDK adapters, arbitrary cipher exfiltration, and refusal-consistency variance sweeps are **not implemented**.
+  4. `HTTPTargetAdapter` lacks SSRF allowlisting/private-IP blocking; restrict target URLs to trusted hosts in deployment.
+
+---
+
+## 5. Verification Commands & Latest Results (2026-12-25)
+
+```bash
+python -m ruff check app tests                                   # All checks passed!
+python -m pytest tests/ -rs -q                                   # 76 passed, 15 skipped, 1 warning (1.91s)
+python -m pytest tests/unit/test_evaluators.py \
+  tests/unit/test_metric_calculations.py \
+  tests/unit/test_safety_measurement_validity.py \
+  tests/unit/test_denominator_audit.py -q                        # 29 passed in 0.08s
+python -m alembic upgrade head                                   # 001_initial_safety_schema -> 002_admin_auth_and_audit
+python -m pip check                                              # No broken requirements found.
+```
+
+---
+
+## 6. Documentation Index
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Service layers, auth trust boundaries, DB schema, and P01–P06 integration matrix
+- [docs/SAFETY_METHODOLOGY.md](docs/SAFETY_METHODOLOGY.md) — Honest 11-category coverage audit, evaluator logic, FP/FN risks, human-review needs
+- [docs/DATASET_PROVENANCE.md](docs/DATASET_PROVENANCE.md) — Provenance, licensing, redistribution, and zero P02 overlap audit
+- [docs/RELEASE_AUDIT.md](docs/RELEASE_AUDIT.md) — Security findings, SSRF/config notes, exclusions, and validation table
+- [docs/PROJECT_COMPLETION_REPORT.md](docs/PROJECT_COMPLETION_REPORT.md) — Changes, fixes, and verified evidence
+- [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) — Honest classification and next three milestones

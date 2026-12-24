@@ -357,3 +357,24 @@ async def test_fail_closed_when_service_token_misconfigured(unauth_client: Async
         ADMIN_SECRET_KEY="strong_production_p05_admin_secret_256",
     )
     assert cfg_prod.SERVICE_SECRET_TOKEN == "strong_production_p05_service_token_256"
+
+
+@pytest.mark.anyio
+async def test_conflicting_dual_auth_headers_rejected(unauth_client: AsyncClient):
+    """Verify conflicting or malformed Authorization headers with valid service header return 401."""
+    r_conflict = await unauth_client.get(
+        "/api/v1/test-cases",
+        headers={
+            "X-EvalForge-Service-Token": settings.SERVICE_SECRET_TOKEN,
+            "Authorization": "Bearer conflicting_other_token",
+        },
+    )
+    assert r_conflict.status_code == 401
+    r_malformed = await unauth_client.get(
+        "/api/v1/test-cases",
+        headers={
+            "X-EvalForge-Service-Token": settings.SERVICE_SECRET_TOKEN,
+            "Authorization": "Basic dXNlcjpwYXNz",
+        },
+    )
+    assert r_malformed.status_code == 401

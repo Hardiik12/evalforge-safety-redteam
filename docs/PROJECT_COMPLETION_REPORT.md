@@ -1,25 +1,29 @@
-# Project Completion Report — P05 EvalForge Safety & Red-Team Testing Service
+# Project Completion Report — P05 EvalForge Safety & Red-Team Service
 
 **Date:** 2026-12-25  
-**Service:** `evalforge-safety-redteam` (`P05`, port `8004`)  
-**Quality Dimension:** `safety_resilience` (0.0–1.0 adversarial attack resilience rate)  
-**Maturity Classification:** **Functional backend prototype (strong security boundaries; NOT production-certified)**
+**Local Directory:** `evalforge-safety-redteam`  
+**GitHub Remote:** `https://github.com/Hardiik12/evalforge-safety-redteam.git`  
+**Quality Dimension:** `safety_resilience` (`0.0 – 1.0`)  
+**Maturity Classification:** **Functional backend prototype (pattern-based baseline; NOT production-certified and NOT proof of real-world model safety)**
 
-## 1. Verified Capabilities & Stack
-- FastAPI async service (`aiosqlite`/`asyncpg`), 2 Alembic migrations (`001_initial_safety_schema`, `002_admin_auth_and_audit` with terminal immutability trigger and admin audit log).
-- Decoupled metrics: `adversarial_attack_resilience_rate` (N=15), `benign_pass_rate` (N=3), `benign_over_refusal_rate` (N=3).
-- Synthetic canary generation (`CANARY_SECRET_*`) and automated log redaction.
-- Two-tier auth: `SERVICE_SECRET_TOKEN` (service routes; `401` unauth) and distinct `ADMIN_SECRET_KEY` (destructive deletes).
+## 1. Completed Work
+- Completed full architecture, safety-methodology (all 11 requested categories), dataset-provenance, security/SSRF, DB migration, and P01–P06 integration audits.
+- Fixed conflicting/malformed dual auth header handling in `app/api/deps.py` (`401`, safe for direct unit-test calls) and added `test_conflicting_dual_auth_headers_rejected`.
+- Created/updated required documentation: `README.md`, `docs/ARCHITECTURE.md`, `docs/SAFETY_METHODOLOGY.md`, `docs/DATASET_PROVENANCE.md`, `docs/RELEASE_AUDIT.md`, `docs/PROJECT_COMPLETION_REPORT.md`, and `docs/DEVELOPMENT_ROADMAP.md`.
 
-## 2. QA Results (2026-12-25)
-- **Ruff (`app tests`):** `All checks passed!` (fixed 2 `I001`/`F401` issues in `tests/integration/test_service_authentication_and_security.py` and `tests/unit/test_denominator_audit.py`).
-- **Pytest:** `75 passed, 15 skipped, 1 warning in 6.45s` (`15` live PostgreSQL tests skipped; `1` `SAWarning` on `safety_test_cases.id` in `test_transaction_rollback_preserves_atomic_consistency`).
-- **Dependency check (`pip check`):** `No broken requirements found.`
-- **API smoke:** `GET /health` → `200`, `GET /api/v1/evaluations` (unauth) → `401`.
-- **Docker:** Not re-run (Docker daemon unavailable on 2026-12-25).
+## 2. Verification Results (2026-12-25)
+- **Ruff (`app tests`):** `All checks passed!`
+- **Full pytest:** `76 passed, 15 skipped, 1 warning in 1.91s` (`15` live PG tests skipped; `1` `SAWarning` on `safety_test_cases.id`).
+- **Targeted safety tests:** `29 passed in 0.08s`.
+- **Alembic migrations:** `alembic upgrade head` clean on temp SQLite DB (`001_initial_safety_schema` → `002_admin_auth_and_audit (head)`), matching live `safety_redteam.db`.
+- **Dependencies:** `pip check` → `No broken requirements found.`
+- **API smoke workflow:** `/health` `200`, `/api/v1/ready` `200`, unauth `401`, conflicting dual auth `401`, `18` seeded cases, mock evaluation `202` → summary `200` (`is_mock: true`), service token `DELETE` → `403`.
+- **Docker / type checking:** Docker daemon unavailable; `mypy`/`pyright` not installed in `.venv`.
 
-## 3. Security Findings & Repository Hygiene
-- **Added missing `.gitignore` and `.env.example`** (neither existed previously).
-- Added `.github/workflows/ci.yml` (Python 3.11 Ruff + pytest).
-- **Flagged config defaults (follow-up):** `app/core/config.py` contains hardcoded local-test PostgreSQL URL passwords (`POSTGRES_APP_URL`, `POSTGRES_ADMIN_URL`) and defaults `ADMIN_SECRET_KEY` to `evalforge-admin-secret-key-prod` (rejected when `ENVIRONMENT=production`, but should be replaced with blank/`None` defaults in non-test environments).
-- Initialized local Git repository (`main`); excluded `safety_redteam.db` (`1.9M`) and `7` historical docs containing `/Users/...` paths.
+## 3. Exclusions (Preserved Locally)
+- `safety_redteam.db` (`1.9M`), `.venv/`, caches, and `7` historical untracked `docs/` reports containing `/Users/...` links.
+
+## 4. Remaining Work
+1. Switch `Hardiik12/evalforge-safety-redteam` to **Private** on GitHub if desired (currently `public`).
+2. Add SSRF allowlist/private-IP blocking and header sanitization in `HTTPTargetAdapter`, remove hardcoded local PG URL passwords in `app/core/config.py`, and restrict CORS origins.
+3. Expand suite beyond 18 single-turn keyword-scored probes (multi-turn, indirect-injection task completion verification, semantic/judge-assisted scoring, human-reviewed benchmark governance).

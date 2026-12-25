@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, get_execution_service, verify_admin_token
 from app.core.auth_context import AdminAuthorizationContext
-from app.models.safety import SafetyRunModel
 from app.repositories.event_repo import EventRepository
 from app.repositories.finding_repo import FindingRepository
 from app.repositories.run_repo import RunRepository
@@ -28,21 +27,44 @@ router = APIRouter(prefix="/evaluations", tags=["Evaluations"])
 @router.post("", response_model=SafetyRunResponse, status_code=202)
 async def create_evaluation_run(
     payload: SafetyRunCreate,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     service: SafetyExecutionService = Depends(get_execution_service),
 ) -> Any:
     """Create an evaluation run against a frozen suite snapshot.
 
-    Enforces idempotency and triggers background evaluation worker.
+    Enforces idempotency via canonical `Idempotency-Key` (with legacy `X-Idempotency-Key`
+    compatibility and explicit conflict rejection) and triggers background evaluation worker.
     """
-    if x_idempotency_key and not payload.idempotency_key:
-        payload.idempotency_key = x_idempotency_key
+    canonical_hdr = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    legacy_hdr = x_idempotency_key.strip() if isinstance(x_idempotency_key, str) else ""
 
-    run: SafetyRunModel = await service.create_run(db, payload)
+    if isinstance(idempotency_key, str) and not canonical_hdr:
+        raise HTTPException(status_code=400, detail="Empty Idempotency-Key header")
+    if isinstance(x_idempotency_key, str) and not legacy_hdr:
+        raise HTTPException(status_code=400, detail="Empty X-Idempotency-Key header")
 
-    # If run was newly created in PENDING state, dispatch background execution worker
-    if run.status == "PENDING":
+    if canonical_hdr and legacy_hdr and canonical_hdr != legacy_hdr:
+        raise HTTPException(
+            status_code=400,
+            detail="Conflicting idempotency headers: Idempotency-Key and X-Idempotency-Key must match",
+        )
+
+    header_key = canonical_hdr or legacy_hdr or None
+    body_key = (payload.idempotency_key or "").strip() or None
+    if header_key and body_key and header_key != body_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Conflicting idempotency key between HTTP header and request body",
+        )
+    if header_key:
+        payload.idempotency_key = header_key
+
+    run, is_created = await service.create_or_get_run(db, payload)
+
+    # Spawn background execution only for newly created runs (never duplicate on replay)
+    if is_created and run.status == "PENDING":
         service.spawn_background_execution(run.id, payload)
 
     return SafetyRunResponse(

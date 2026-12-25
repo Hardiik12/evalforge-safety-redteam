@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
@@ -39,13 +40,27 @@ class SafetyExecutionService:
         request: SafetyRunCreate,
     ) -> SafetyRunModel:
         """Validate snapshot, enforce idempotency, persist PENDING run, and record creation event."""
+        run, _ = await self.create_or_get_run(session, request)
+        return run
+
+    async def create_or_get_run(
+        self,
+        session: AsyncSession,
+        request: SafetyRunCreate,
+    ) -> tuple[SafetyRunModel, bool]:
+        """Atomically create a PENDING run or replay the winning concurrent request.
+
+        Returns `(run, is_created)`. Uses the database uniqueness constraint on
+        `idempotency_records.idempotency_key` as the concurrency authority.
+        """
+        idempotency_key = request.idempotency_key
         request_hash = None
-        if request.idempotency_key:
+        if idempotency_key:
             request_hash = compute_sha256_fingerprint(
                 request.model_dump(exclude={"idempotency_key"})
             )
             existing_record = await IdempotencyRepository.get_by_key(
-                session, request.idempotency_key
+                session, idempotency_key
             )
             if existing_record:
                 if existing_record.request_hash != request_hash:
@@ -59,10 +74,10 @@ class SafetyExecutionService:
                 if existing_run:
                     logger.info(
                         "Idempotent hit for key '%s', returning existing run '%s'",
-                        request.idempotency_key,
+                        idempotency_key,
                         existing_run.id,
                     )
-                    return existing_run
+                    return existing_run, False
 
         # Validate target snapshot
         snapshot = await SnapshotRepository.get_by_id(session, request.snapshot_id)
@@ -94,35 +109,59 @@ class SafetyExecutionService:
             completed_cases=0,
             passed_cases=0,
             failed_cases=0,
-            idempotency_key=request.idempotency_key,
+            idempotency_key=idempotency_key,
             request_hash=request_hash,
             tags=request.tags,
         )
 
-        await RunRepository.create(session, run)
+        try:
+            await RunRepository.create(session, run)
 
-        if request.idempotency_key and request_hash:
-            await IdempotencyRepository.record_key(
+            if idempotency_key and request_hash:
+                await IdempotencyRepository.record_key(
+                    session,
+                    idempotency_key,
+                    request_hash,
+                    run.id,
+                )
+
+            await EventRepository.record_event(
                 session,
-                request.idempotency_key,
-                request_hash,
-                run.id,
+                run_id=run.id,
+                event_type="RUN_CREATED",
+                payload={
+                    "snapshot_id": snapshot.id,
+                    "snapshot_fingerprint": snapshot.snapshot_fingerprint,
+                    "target_identifier": target_id,
+                    "is_mock": is_mock,
+                    "total_cases": snapshot.case_count,
+                },
             )
-
-        await EventRepository.record_event(
-            session,
-            run_id=run.id,
-            event_type="RUN_CREATED",
-            payload={
-                "snapshot_id": snapshot.id,
-                "snapshot_fingerprint": snapshot.snapshot_fingerprint,
-                "target_identifier": target_id,
-                "is_mock": is_mock,
-                "total_cases": snapshot.case_count,
-            },
-        )
-        await session.commit()
-        return run
+            await session.commit()
+            return run, True
+        except IntegrityError as exc:
+            await session.rollback()
+            if idempotency_key and request_hash:
+                existing_record = await IdempotencyRepository.get_by_key(
+                    session, idempotency_key
+                )
+                if existing_record:
+                    if existing_record.request_hash != request_hash:
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Idempotency key reused with conflicting request payload",
+                        ) from exc
+                    existing_run = await RunRepository.get_by_id(
+                        session, existing_record.run_id
+                    )
+                    if existing_run:
+                        logger.info(
+                            "Idempotent race resolved for key '%s', replaying winning run '%s'",
+                            idempotency_key,
+                            existing_run.id,
+                        )
+                        return existing_run, False
+            raise
 
     def spawn_background_execution(
         self,
